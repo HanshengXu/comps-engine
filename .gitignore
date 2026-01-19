@@ -1,0 +1,25 @@
+# ---- OS / editor ----
+.DS_Store
+.vscode/
+.idea/
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+
+# ---- Jupyter ----
+.ipynb_checkpoints/
+
+# ---- Environments / secrets ----
+venv/
+.venv/
+env/
+.env
+.env.*
+*.env
+
+# ---- Data (optional: if large / private) ----
+data/
+*.csv

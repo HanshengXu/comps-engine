@@ -1,52 +1,100 @@
-# ML Comparable Company Engine (EV/EBITDA + SHAP)
+# Comps Engine: Comparable Companies Chosen by Valuation Drivers
 
-This project builds an comparable-company (“comps”) engine that selects peers based on net leverage, capital intensity, revenue, ebitdamargin, and revevenue growth.
+Most comparable-company analysis picks peers by industry label. This engine picks them by
+what actually drives each firm's EV/EBITDA, then asks how much that choice changes the answer.
 
-Instead of using a subjectively chosen peer set, the model is able to learn how intrinsic fundamentals map to EV/EBITDA and uses SHAP values to create a per-firm, valuation driver fingerprint. Comparable companies are retrieved using k-nearest neighbors (kNN) similarity in SHAP space, constrained to the same sector
+## Question
 
-## Function
-Given a target ticker, the pipeline:
-1. Loads fundamentals and sector metadata
-2. Builds intrinsic features (e.g., EBITDA margin, net leverage, size, growth)
-3. Trains an industry-conditional regression model to learn the market’s mapping from fundamentals → EV/EBITDA
-4. Computes SHAP fingerprints for each firm in the sector
-5. Retrieves the most similar firms via kNN distance in SHAP space
-6. Outputs a comps table and summary statistics (median / range of EV/EBITDA)
+Do peers chosen by valuation drivers differ from peers chosen by industry classification,
+and does the difference move the implied multiple?
 
-## Repo structure
+## How it works
+
+1. **Universe.** Current S&P 500 constituents and their GICS sectors, with annual
+   fundamentals from Nasdaq Data Link (Sharadar SF1, most-recent-year dimension).
+2. **Features.** Net leverage ((debt - cash) / EBITDA), capital intensity (assets / revenue),
+   size (log revenue), EBITDA margin and one-year revenue growth. EV/EBITDA is the target only.
+3. **Model.** One gradient-boosted regression per GICS sector learns how fundamentals map
+   to EV/EBITDA. The train/test split is by ticker, so no firm appears in both, and the
+   held-out R² is reported with every run.
+4. **Fingerprints.** SHAP values break each firm's predicted multiple into the contribution
+   of each feature, measured in turns of EV/EBITDA. Each firm gets one fingerprint, from its
+   most recent fiscal year.
+5. **Comps.** A target's peers are its nearest neighbors in SHAP space within its sector
+   (Euclidean distance). EV/EBITDA itself is excluded from the distance, so a peer is chosen
+   for what drives its multiple, not for the multiple.
+6. **Output.** A comps table with each peer's distance and raw metrics, the median and range
+   of peer EV/EBITDA, and the sector model's held-out R².
+
+## Usage
+
+```bash
+pip install -r requirements.txt
+export NASDAQ_DATA_LINK_API_KEY="your_key_here"   # Sharadar SF1 access required
+python run.py CAT        # 5 comps for Caterpillar
+python run.py CAT -n 8   # 8 comps
+```
+
+The first run downloads fundamentals and caches them in `data/raw_financials.csv`; later runs
+read the cache. Results are also written to `<TICKER>_comps.csv`.
+
+## Results
+
+An earlier run (December 2025) found that driver-based peer sets shared only about 40 percent
+of their names with standard industry peer sets, and that switching to them moved the implied
+EV/EBITDA by a median of 2.1x.
+
+Those figures came from the code before the December 2026 fixes listed below, two of which
+change how peers are selected. They are being re-run on the corrected pipeline and will be
+updated here.
+
+## Limitations
+
+- **Survivorship.** The universe is today's S&P 500, so earlier years leave out firms that
+  have since left the index.
+- **Small samples.** Each sector model trains on a few dozen firms, so gradient boosting can
+  overfit. The held-out R² is the check on that.
+- **Description, not mispricing.** The engine shows that driver-based and label-based peers
+  differ. It does not test whether markets misprice the gap. A natural next test is whether
+  firms trading far from their driver peers' median multiple move toward it over the
+  following year.
+- **Sector boundary.** Comps are drawn within a GICS sector, so cross-sector look-alikes, such
+  as an asset-light industrial with software-like economics, are not considered.
+
+## Repository structure
+
+```
 comps-engine/
-├── src/ # core logic
-├── notebooks/ # optional demos
-├── data/ # raw/processed (not committed if large)
-├── run.py # one-command entry point
+├── run.py            command-line entry point
 ├── requirements.txt
-└── README.md
+└── src/
+    ├── config.py     features, target and settings
+    ├── ingest.py     S&P 500 list and Sharadar SF1 download, cached locally
+    ├── features.py   intrinsic features
+    ├── train.py      sector models, split by ticker, held-out R²
+    ├── explain.py    SHAP fingerprints
+    └── comps.py      nearest neighbors in SHAP space
+```
 
-## Example output (conceptual)
-- Ranked comps list with:
-  - ticker / company name
-  - sector
-  - similarity distance
-  - EV/EBITDA
-  - key drivers (top SHAP contributions)
+## Changelog
 
-## Method notes
-1. This project expects a processed dataset which should include at minimum: ticker, sector, market_cap, total_debt, cash, revenue, ebitda, and time series fields for revenue growth. By default the SHARADAR/SF1 table is used.
-2. EV/EBITDA is used as a training signal and validation output, not as a peer-selection filter.
-3. Comparable selection is based on SHAP driver similarity within sector.
+**December 2026**
 
-## Limitations & Next Steps
-1. Predictions need to be tested and scored for improved accuracy
-1. Sector-level modeling can be improved with sub-industry classification.
-2. Larger datasets can be used with broader time-intervals to allow more information for the model to train on
+- Fixed net leverage, which was computed as debt - (cash / EBITDA) instead of
+  (debt - cash) / EBITDA.
+- Removed EV/EBITDA from the peer-selection distance. Peers are now matched on SHAP values only.
+- Every sector now gets a model. One-hot encoding with `drop_first=True` had silently dropped
+  the first sector.
+- The train/test split is now by ticker, and each run reports held-out R².
+- Every firm now gets a fingerprint, one per firm at its latest fiscal year. Previously only
+  training rows did, so test-set tickers could not be queried.
+- Revenue growth for a firm's first year is now treated as missing rather than zero.
+- Fixed the command line, which failed on start, and the comps table now shows raw metrics
+  instead of unlabeled SHAP values.
+- Renamed `src/_init_.py` to `src/__init__.py`.
 
-## Future work
-1. Improve dataset and testing for model accuracy
-2. Catch potential errors
-3. Graphing capabilities
-4. Richer features
+## Data access
 
-## API Keys
-This project uses Nasdaq Data Link (Sharadar SF1). You must set the following environment variable before running the code:
-
-macOS/Linux: export NASDAQ_DATA_LINK_API_KEY="your_key_here"
+This project uses Nasdaq Data Link (Sharadar SF1), which requires a subscription. Set
+`NASDAQ_DATA_LINK_API_KEY` before running; the key is read from the environment and never
+stored in the repository.

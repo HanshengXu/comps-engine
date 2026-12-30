@@ -1,36 +1,30 @@
-import pandas as pd
-from sklearn.model_selection import train_test_split
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import StandardScaler
 from sklearn.ensemble import GradientBoostingRegressor
+from sklearn.metrics import r2_score
+from sklearn.model_selection import GroupShuffleSplit
 
-from .config import RANDOM_STATE
-from.config import BASE_FEATURES
+from .config import FEATURES, TARGET, MIN_SECTOR_SAMPLES, TEST_SIZE, RANDOM_STATE
 
-#Train a industry-specific ML model to learn relationship between feature metrics to EV/EBITDA
-#EV/EBITDA used as a learning signal
-def build_model(df_sector, features):
-    X = df_sector[features].drop(columns=['evebitda'])
-    y = df_sector['evebitda']
 
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size = 0.2, random_state = RANDOM_STATE)
+def build_model(df_sector):
+    """Train one sector's model. The split is by ticker, so no firm appears
+    in both the training and the test set."""
+    X = df_sector[FEATURES]
+    y = df_sector[TARGET]
 
-    pipe = Pipeline([
-        ("gb", GradientBoostingRegressor(random_state=42))
-    ])
-    pipe.fit(X_train, y_train)
-    
-    return pipe, [X_test, y_test], X_train
+    splitter = GroupShuffleSplit(n_splits=1, test_size=TEST_SIZE, random_state=RANDOM_STATE)
+    train_idx, test_idx = next(splitter.split(X, y, groups=df_sector['ticker']))
+
+    model = GradientBoostingRegressor(random_state=RANDOM_STATE)
+    model.fit(X.iloc[train_idx], y.iloc[train_idx])
+
+    test_r2 = r2_score(y.iloc[test_idx], model.predict(X.iloc[test_idx]))
+    return model, test_r2
+
 
 def train_models(sector_groups):
-    models = {}
-    tests = {}
-    train = {}
-
-    #Collecting all industry-specific models, training sets, and test sets
-    for sector in sector_groups.keys():
-        if len(sector_groups[sector]) > 5:
-            models[sector], tests[sector] , train[sector] = build_model(sector_groups[sector], BASE_FEATURES)
-
-    return models, tests, train
+    """Train a sector-specific model of how fundamentals map to EV/EBITDA."""
+    models, scores = {}, {}
+    for sector, df_sector in sector_groups.items():
+        if len(df_sector) >= MIN_SECTOR_SAMPLES and df_sector['ticker'].nunique() >= 5:
+            models[sector], scores[sector] = build_model(df_sector)
+    return models, scores

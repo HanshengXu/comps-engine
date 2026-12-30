@@ -1,28 +1,25 @@
 import pandas as pd
 import shap
 
-#SHAP provides a valuation driver fingerprint of each intrinsic feature for each firm
-def shap_scores(model, X):
-    explainer = shap.TreeExplainer(model.named_steps["gb"])  #stores model, computes reference distribution of SHAP w/ X)
-    shap_values = explainer(X) #evaluates shap for each row of X
+from .config import FEATURES
 
-    shap_df = pd.DataFrame(shap_values.values, columns=X.columns, index=X.index)
-    return shap_df
 
-def shap_fingerprints(sector_groups, models, train):
-    shap_vectors = []
-
-    #Creating datafram that contains all firms and SHAP values for each feature
-    for sector in sector_groups.keys():
+def shap_fingerprints(sector_groups, models):
+    """SHAP values give each firm-year a valuation-driver fingerprint: how much
+    each feature pushes its predicted EV/EBITDA above or below the sector average."""
+    frames = []
+    for sector, df_sector in sector_groups.items():
         if sector not in models:
             continue
+        explainer = shap.TreeExplainer(models[sector])
+        values = explainer(df_sector[FEATURES]).values
 
-        Xb = train[sector]
-        shap_df = shap_scores(models[sector], Xb)
-        shap_df["ticker"] = sector_groups[sector]['ticker']
-        shap_df['sector'] = sector
-        shap_df['evebitda'] = sector_groups[sector]['evebitda']
-        shap_vectors.append(shap_df)
+        shap_df = pd.DataFrame(values, columns=[f"shap_{f}" for f in FEATURES], index=df_sector.index)
+        shap_df = pd.concat([df_sector[['ticker', 'datekey', 'sector', 'evebitda'] + FEATURES], shap_df], axis=1)
+        frames.append(shap_df)
 
-    shap_all = pd.concat(shap_vectors, ignore_index=True)
-    return shap_all
+    shap_all = pd.concat(frames, ignore_index=True)
+    # One fingerprint per firm: its most recent fiscal year
+    return (shap_all.sort_values('datekey')
+                    .groupby('ticker', as_index=False).tail(1)
+                    .reset_index(drop=True))

@@ -1,29 +1,26 @@
-import pandas as pd
 from sklearn.neighbors import NearestNeighbors
-from sklearn.preprocessing import StandardScaler
-import shap
-from .config import BASE_FEATURES
+
+from .config import FEATURES
+
+SHAP_COLS = [f"shap_{f}" for f in FEATURES]
 
 
 def get_sector_comps(ticker, shap_df, n):
-    filtered = shap_df[shap_df["ticker"] == ticker]
-    if len(filtered) == 0:
-        raise ValueError(f"Ticker {ticker} not found.")
-    row = filtered.iloc[0]
-    sector = row["sector"]
+    """Return the n firms in the target's sector whose driver fingerprints are
+    closest to the target's. Distance uses SHAP values only, so a peer is chosen
+    for what drives its multiple, not for the multiple itself."""
+    match = shap_df[shap_df['ticker'] == ticker]
+    if match.empty:
+        raise ValueError(f"Ticker {ticker} not found (no data or its sector had too few firms).")
+    target = match.iloc[0]
 
-    X_pool = shap_df[shap_df['sector'] == sector].reset_index(drop=True)
-    X_pool = X_pool[BASE_FEATURES].values
+    pool = shap_df[(shap_df['sector'] == target['sector']) & (shap_df['ticker'] != ticker)].reset_index(drop=True)
+    k = min(n, len(pool))
 
-    #Compute knn on SHAP values to compare similarities in feature contributions
-    knn = NearestNeighbors(n_neighbors=5, metric="euclidean")
-    knn.fit(X_pool)
+    # SHAP values share one unit (turns of EV/EBITDA), so no rescaling is needed
+    knn = NearestNeighbors(n_neighbors=k, metric="euclidean").fit(pool[SHAP_COLS].values)
+    distances, idx = knn.kneighbors(target[SHAP_COLS].values.reshape(1, -1).astype(float))
 
-    X_query = row[BASE_FEATURES].to_numpy().reshape(1,-1)
-    distances, neighbors = knn.kneighbors(X_query, n_neighbors=n+1)
-
-    comps = shap_df.iloc[neighbors[0]].copy()
+    comps = pool.iloc[idx[0]].copy()
     comps['distance'] = distances[0]
-    comps = comps[comps['ticker'] != ticker]
-        
-    return comps.sort_values('distance')
+    return comps.sort_values('distance'), target
